@@ -18,7 +18,12 @@ body {
   padding: 10px 5px 20px;
   overflow-y: auto;
 }
-.game-wrapper { text-align: center; max-width: 100vw; }
+.game-wrapper { text-align: center; max-width: 100%; width: 606px; }
+.run-tools {display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:10px auto;justify-content:center}
+.run-tools :is(select,button){background:#22253b;border:1px solid #4d5577;color:#fafbff;border-radius:8px;font:14px system-ui;padding:8px 10px;cursor:pointer}
+.run-tools button[aria-pressed=true]{background:#9dedab;color:#10291d}
+#record{color:#c3d5f8;font:13px/1.6 system-ui;min-height:21px}
+#gameCanvas{touch-action:none;width:100%;box-sizing:border-box}
 h1 {
   color: #50c850;
   font-size: clamp(16px, 4vw, 24px);
@@ -181,13 +186,19 @@ canvas {
 <body>
 <div class="game-wrapper">
   <h1>🐍 贪吃蛇 · 多地图版</h1>
-  <canvas id="gameCanvas"></canvas>
+  <div class="run-tools">
+    <select id="map-select" aria-label="选择地图"></select>
+    <button id="daily" aria-pressed="false">每日挑战</button>
+    <button id="pause">暂停</button><button id="again">重开</button>
+  </div>
+  <canvas id="gameCanvas" aria-label="贪吃蛇，方向键或滑动转弯"></canvas>
+  <div id="record"></div>
   <div class="info-bar">
     <span id="scoreDisplay">得分: 0</span>
     <span id="mapDisplay">地图: 经典模式</span>
     <span id="boostDisplay" class="boost"></span>
   </div>
-  <div class="hints">方向键/WASD 移动 | 空格 加速 | P 暂停 | Tab 换地图</div>
+  <div class="hints">方向键 / 滑动转弯 · 空格加速 · P 暂停 · M 换地图</div>
   <a class="back-link" href="index.html">← 返回游戏大厅</a>
   <div class="controls-section">
     <div class="ctrl-title">🎮 操作说明</div>
@@ -195,7 +206,7 @@ canvas {
       <div class="ctrl-row"><span class="ctrl-key">↑</span><span class="ctrl-key">↓</span><span class="ctrl-key">←</span><span class="ctrl-key">→</span><span class="ctrl-action">或 WASD 控制方向</span></div>
       <div class="ctrl-row"><span class="ctrl-key">空格</span><span class="ctrl-action">按住加速</span></div>
       <div class="ctrl-row"><span class="ctrl-key">P</span><span class="ctrl-action">暂停 / 继续</span></div>
-      <div class="ctrl-row"><span class="ctrl-key">Tab</span><span class="ctrl-action">切换地图</span></div>
+      <div class="ctrl-row"><span class="ctrl-key">M</span><span class="ctrl-action">切换地图</span></div>
       <div class="ctrl-row"><span class="ctrl-key">R</span><span class="ctrl-action">重新开始</span></div>
       <div class="ctrl-row"><span class="ctrl-key">1-5</span><span class="ctrl-key">[</span><span class="ctrl-key">]</span><span class="ctrl-action">调速 0.3x ~ 1.3x</span></div>
     </div>
@@ -348,16 +359,58 @@ const DIR = {
 const SPEEDS = [0.3, 0.5, 0.7, 1.0, 1.3];
 let speedIdx = 3; // 默认 1.0x
 let speedMultiplier = SPEEDS[speedIdx];
-let snake, food, score, running, paused, speedBoost, currentMap, obstacles, direction, nextDir;
+let snake, food, score, running, paused, speedBoost, currentMap, obstacles, direction;
 let frameAccum = 0, lastTime = 0;
-
+const moves = [];
+const controls = id => document.getElementById(id);
+const mapSelect = controls('map-select');
+MAPS.forEach((map,i) => mapSelect.add(new Option(map.name,i)));
+let daily = false, seed = 0, best = 0, recordKey, reachable;
+function random() {
+  if (!daily) return Math.random();
+  seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+function turn(dir) {
+  const prev = moves.at(-1) || direction;
+  if (dir && running && !paused && moves.length < 2 && dir !== prev && dir !== DIR[prev.opposite]) moves.push(dir);
+}
+function setPause(value) {
+  if (!running) return;
+  paused = value; lastTime = 0; speedBoost = false;
+  controls('pause').textContent = paused ? '继续' : '暂停';
+  updateUI();
+}
+function changeMap(index) {
+  daily = false; currentMap = index; reset();
+}
+function reachableFrom(head) {
+  const cells = new Set([`${head.x},${head.y}`]);
+  const queue = [head];
+  for (const p of queue) for (const d of Object.values(DIR)) {
+    const x = (p.x+d.x+GW)%GW, y = (p.y+d.y+GH)%GH, key = `${x},${y}`;
+    if (!cells.has(key) && !obstacles.has(key)) { cells.add(key); queue.push({x,y}); }
+  }
+  return cells;
+}
 function reset() {
+  const date = new Date().toISOString().slice(0,10);
+  seed = Number(date.replaceAll('-',''));
+  if (daily) currentMap = (seed ^ (seed >>> 8)) % MAPS.length;
+  recordKey = daily ? 'snake.daily.'+date : 'snake.map.'+currentMap;
+  try { best = Number(localStorage.getItem(recordKey)) || 0; } catch { best = 0; }
+  controls('daily').setAttribute('aria-pressed',daily);
+  controls('daily').textContent = daily ? '退出挑战' : '每日挑战';
+  controls('pause').textContent = '暂停';
+  mapSelect.value = currentMap;
+  moves.length = 0; frameAccum = lastTime = 0;
   const cx = Math.floor(GW / 2), cy = Math.floor(GH / 2);
   snake = [{ x: cx, y: cy }, { x: cx - 1, y: cy }, { x: cx - 2, y: cy }];
   direction = DIR.RIGHT;
-  nextDir = DIR.RIGHT;
   score = 0; running = true; paused = false; speedBoost = false;
-  obstacles = MAPS[currentMap].obstacles;
+  obstacles = new Set(MAPS[currentMap].obstacles);
+  for (const {x,y} of snake) obstacles.delete(`${x},${y}`);
+  reachable = reachableFrom(snake[0]);
   spawnFood(); updateUI();
 }
 
@@ -367,19 +420,28 @@ function spawnFood() {
   for (let x = 0; x < GW; x++)
     for (let y = 0; y < GH; y++) {
       const key = `${x},${y}`;
-      if (!occupied.has(key) && !obstacles.has(key)) available.push({ x, y });
+      if (!occupied.has(key) && reachable.has(key)) available.push({ x, y });
     }
-  food = available.length > 0 ? available[Math.floor(Math.random() * available.length)] : (running = false, null);
+  food = available.length > 0 ? available[Math.floor(random() * available.length)] : (running = false, null);
 }
 
 function moveSnake() {
-  direction = nextDir;
+  direction = moves.shift() || direction;
   const head = snake[0];
   let nh = { x: (head.x + direction.x + GW) % GW, y: (head.y + direction.y + GH) % GH };
-  if (snake.some(s => s.x === nh.x && s.y === nh.y)) { running = false; return; }
+  const eating = food && nh.x === food.x && nh.y === food.y;
+  // The last cell is free on a tick that does not grow the snake.
+  if (snake.some((s,i) => (eating || i < snake.length-1) && s.x === nh.x && s.y === nh.y)) { running = false; return; }
   if (obstacles.has(`${nh.x},${nh.y}`)) { running = false; return; }
   snake.unshift(nh);
-  if (food && nh.x === food.x && nh.y === food.y) { score += 10; spawnFood(); if (!food) running = false; }
+  if (eating) {
+    score += 10;
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem(recordKey,String(best)); } catch { /* optional */ }
+    }
+    spawnFood();
+  }
   else snake.pop();
   updateUI();
 }
@@ -389,7 +451,7 @@ function gameLoop(ts) {
   const dt = ts - lastTime; lastTime = ts;
   const interval = 1000 / ((speedBoost ? BOOST_FPS : FPS) * speedMultiplier);
   if (running && !paused) {
-    frameAccum += dt;
+    frameAccum += Math.min(dt, 200);
     while (frameAccum >= interval) { frameAccum -= interval; moveSnake(); if (!running) break; }
   }
   draw();
@@ -438,11 +500,11 @@ function drawEyes(seg) {
 function drawOverlay() {
   ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#ff5050'; ctx.font = 'bold 26px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('游戏结束', W / 2, H / 2 - 30);
+  ctx.textAlign = 'center'; ctx.fillText(food ? '游戏结束' : '地图已填满！', W / 2, H / 2 - 30);
   ctx.fillStyle = '#b4b4b4'; ctx.font = '15px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
   ctx.fillText(`地图: ${MAPS[currentMap].name}  得分: ${score}`, W / 2, H / 2 + 10);
   ctx.fillStyle = '#969696'; ctx.font = '13px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.fillText('按 R 重新开始 | Tab 换地图', W / 2, H / 2 + 40);
+  ctx.fillText('按 R 重新开始 | M 换地图', W / 2, H / 2 + 40);
   ctx.textAlign = 'start';
 }
 
@@ -456,6 +518,7 @@ function drawPause() {
 }
 
 function updateUI() {
+  controls('record').textContent = `${daily ? '今日同图同序 · UTC ' + recordKey.slice(-10) : '本图'} · 最佳 ${best} 分 · 长度 ${snake.length}/${reachable.size}`;
   document.getElementById('scoreDisplay').textContent = `得分: ${score}`;
   document.getElementById('mapDisplay').textContent = `地图: ${MAPS[currentMap].name}`;
   const spdLabel = speedMultiplier === 1.0 ? '' : ` ${speedMultiplier}x`;
@@ -488,9 +551,7 @@ function setupDpad() {
       if (!running) { reset(); return; }
       if (paused) return;
       btn.classList.add('pressed');
-      if (dirObj && dirObj !== DIR[direction.opposite]) {
-        nextDir = dirObj;
-      }
+      turn(dirObj);
     }
     function release(e) {
       e.preventDefault();
@@ -530,11 +591,11 @@ function setupDpad() {
   // 换地图
   document.getElementById('btnMap').addEventListener('click', e => {
     e.preventDefault();
-    currentMap = (currentMap + 1) % MAPS.length; reset();
+    changeMap((currentMap + 1) % MAPS.length);
   });
   document.getElementById('btnMap').addEventListener('touchstart', e => {
     e.preventDefault();
-    currentMap = (currentMap + 1) % MAPS.length; reset();
+    changeMap((currentMap + 1) % MAPS.length);
   });
 
   // 重新开始
@@ -575,28 +636,41 @@ document.addEventListener('keydown', e => {
     ArrowLeft: DIR.LEFT, a: DIR.LEFT, A: DIR.LEFT,
     ArrowRight: DIR.RIGHT, d: DIR.RIGHT, D: DIR.RIGHT,
   };
+  if (e.target === mapSelect || e.altKey || e.metaKey || e.ctrlKey) return;
   // 按键调速
   if (e.key >= '1' && e.key <= '5') { speedIdx = parseInt(e.key) - 1; speedMultiplier = SPEEDS[speedIdx]; updateUI(); }
   if (e.key === '[') { changeSpeed(false); }
   if (e.key === ']') { changeSpeed(true); }
 
-  if (running && !paused) {
-    if (keyMap[e.key] && keyMap[e.key] !== DIR[direction.opposite]) nextDir = keyMap[e.key];
-    if (e.key === ' ') { e.preventDefault(); speedBoost = true; updateUI(); }
-    if (e.key === 'p' || e.key === 'P') { paused = true; }
-    if (e.key === 'Tab') { e.preventDefault(); currentMap = (currentMap + 1) % MAPS.length; reset(); }
-  } else if (!running) {
-    if (e.key === 'r' || e.key === 'R') reset();
-    if (e.key === 'Tab') { e.preventDefault(); currentMap = (currentMap + 1) % MAPS.length; reset(); }
-  } else if (paused) {
-    if (e.key === 'p' || e.key === 'P') { paused = false; lastTime = 0; }
+  if (keyMap[e.key]) { e.preventDefault(); turn(keyMap[e.key]); }
+  if (e.key === ' ' && running && !paused && e.target.tagName !== 'BUTTON') {
+    e.preventDefault(); speedBoost = true; updateUI();
   }
+  if (e.repeat) return;
+  if (e.key.toLowerCase() === 'p') setPause(!paused);
+  if (e.key.toLowerCase() === 'r') reset();
+  if (e.key.toLowerCase() === 'm') changeMap((currentMap + 1) % MAPS.length);
 });
 
 document.addEventListener('keyup', e => {
   if (e.key === ' ') { speedBoost = false; updateUI(); }
 });
 
+controls('daily').onclick = () => { daily = !daily; reset(); };
+controls('pause').onclick = () => setPause(!paused);
+controls('again').onclick = reset;
+mapSelect.onchange = () => { changeMap(+mapSelect.value); mapSelect.blur(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) setPause(true); });
+let origin;
+canvas.onpointerdown = e => { origin = e; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointercancel = () => { origin = null; };
+canvas.onpointerup = e => {
+  if (!origin || origin.pointerId !== e.pointerId) return;
+  const dx = e.clientX-origin.clientX, dy = e.clientY-origin.clientY;
+  origin = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 14) return;
+  turn(Math.abs(dx)>Math.abs(dy) ? dx>0 ? DIR.RIGHT : DIR.LEFT : dy>0 ? DIR.DOWN : DIR.UP);
+};
 currentMap = 0; reset();
 requestAnimationFrame(gameLoop);
 
